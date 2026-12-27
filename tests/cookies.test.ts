@@ -63,6 +63,20 @@ describe('cookies', () => {
       expect(result.cookies.source).toContain('Firefox');
     });
 
+    it('warns instead of throwing when the Firefox profiles folder is unreadable', async () => {
+      const { resolveCredentials } = await import('../src/lib/cookies.js');
+      const fs = await import('node:fs');
+      (fs.existsSync as unknown as vi.Mock).mockImplementation((path: string) => path.includes('Firefox'));
+      (fs.readdirSync as unknown as vi.Mock).mockImplementationOnce(() => {
+        throw new Error('EPERM: operation not permitted');
+      });
+
+      const result = await resolveCredentials({ allowFirefox: true, allowChrome: true });
+
+      expect(result.warnings.some((w) => w.includes('EPERM'))).toBe(true);
+      expect(result.warnings.some((w) => w.includes('Chrome cookies database not found'))).toBe(true);
+    });
+
     it('should prioritize CLI arguments over env vars', async () => {
       process.env.AUTH_TOKEN = 'env_auth';
       process.env.CT0 = 'env_ct0';

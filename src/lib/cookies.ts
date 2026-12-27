@@ -227,7 +227,13 @@ export async function extractCookiesFromFirefox(profile?: string): Promise<Cooki
     source: null,
   };
 
-  const cookiesPath = getFirefoxCookiesPath(profile);
+  let cookiesPath: string | null;
+  try {
+    cookiesPath = getFirefoxCookiesPath(profile);
+  } catch (error) {
+    warnings.push(`Failed to read Firefox profiles: ${error instanceof Error ? error.message : String(error)}`);
+    return { cookies, warnings };
+  }
 
   if (!cookiesPath) {
     warnings.push('Firefox cookies database not found.');

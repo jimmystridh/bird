@@ -119,6 +119,18 @@ program
     process.env.BIRD_ENGINE || config.engine || 'graphql',
   );
 
+function resolveCliCredentials() {
+  const opts = program.opts();
+  return resolveCredentials({
+    authToken: opts.authToken,
+    ct0: opts.ct0,
+    chromeProfile: opts.chromeProfile || config.chromeProfile,
+    firefoxProfile: opts.firefoxProfile || config.firefoxProfile,
+    allowChrome: config.allowChrome ?? true,
+    allowFirefox: config.allowFirefox ?? true,
+  });
+}
+
 type EngineMode = 'graphql' | 'sweetistics' | 'auto';
 
 type MediaSpec = { path: string; alt?: string; mime: string; buffer: Buffer };
@@ -269,14 +281,7 @@ program
       process.exit(1);
     }
 
-    const { cookies, warnings } = await resolveCredentials({
-      authToken: opts.authToken,
-      ct0: opts.ct0,
-      chromeProfile: opts.chromeProfile || config.chromeProfile,
-      firefoxProfile: opts.firefoxProfile || config.firefoxProfile,
-      allowChrome: config.allowChrome ?? true,
-      allowFirefox: config.allowFirefox ?? true,
-    });
+    const { cookies, warnings } = await resolveCliCredentials();
 
     for (const warning of warnings) {
       console.error(`⚠️ ${warning}`);
@@ -388,14 +393,7 @@ program
       process.exit(1);
     }
 
-    const { cookies, warnings } = await resolveCredentials({
-      authToken: opts.authToken,
-      ct0: opts.ct0,
-      chromeProfile: opts.chromeProfile || config.chromeProfile,
-      firefoxProfile: opts.firefoxProfile || config.firefoxProfile,
-      allowChrome: config.allowChrome ?? true,
-      allowFirefox: config.allowFirefox ?? true,
-    });
+    const { cookies, warnings } = await resolveCliCredentials();
 
     for (const warning of warnings) {
       console.error(`⚠️ ${warning}`);
@@ -481,14 +479,7 @@ program
       process.exit(1);
     }
 
-    const { cookies, warnings } = await resolveCredentials({
-      authToken: opts.authToken,
-      ct0: opts.ct0,
-      chromeProfile: opts.chromeProfile || config.chromeProfile,
-      firefoxProfile: opts.firefoxProfile || config.firefoxProfile,
-      allowChrome: config.allowChrome ?? true,
-      allowFirefox: config.allowFirefox ?? true,
-    });
+    const { cookies, warnings } = await resolveCliCredentials();
 
     for (const warning of warnings) {
       console.error(`⚠️ ${warning}`);
@@ -573,12 +564,7 @@ program
       process.exit(1);
     }
 
-    const { cookies, warnings } = await resolveCredentials({
-      authToken: opts.authToken,
-      ct0: opts.ct0,
-      chromeProfile: opts.chromeProfile || config.chromeProfile,
-      firefoxProfile: opts.firefoxProfile || config.firefoxProfile,
-    });
+    const { cookies, warnings } = await resolveCliCredentials();
 
     for (const warning of warnings) {
       console.error(`⚠️ ${warning}`);
@@ -642,12 +628,7 @@ program
       process.exit(1);
     }
 
-    const { cookies, warnings } = await resolveCredentials({
-      authToken: opts.authToken,
-      ct0: opts.ct0,
-      chromeProfile: opts.chromeProfile || config.chromeProfile,
-      firefoxProfile: opts.firefoxProfile || config.firefoxProfile,
-    });
+    const { cookies, warnings } = await resolveCliCredentials();
 
     for (const warning of warnings) {
       console.error(`⚠️ ${warning}`);
@@ -712,12 +693,7 @@ program
       process.exit(1);
     }
 
-    const { cookies, warnings } = await resolveCredentials({
-      authToken: opts.authToken,
-      ct0: opts.ct0,
-      chromeProfile: opts.chromeProfile || config.chromeProfile,
-      firefoxProfile: opts.firefoxProfile || config.firefoxProfile,
-    });
+    const { cookies, warnings } = await resolveCliCredentials();
 
     for (const warning of warnings) {
       console.error(`⚠️ ${warning}`);
@@ -779,11 +755,7 @@ program
       process.exit(1);
     }
 
-    const { cookies, warnings } = await resolveCredentials({
-      authToken: opts.authToken,
-      ct0: opts.ct0,
-      chromeProfile: opts.chromeProfile,
-    });
+    const { cookies, warnings } = await resolveCliCredentials();
 
     for (const warning of warnings) {
       console.error(`⚠️ ${warning}`);
@@ -856,14 +828,7 @@ program
       process.exit(1);
     }
 
-    const { cookies, warnings } = await resolveCredentials({
-      authToken: opts.authToken,
-      ct0: opts.ct0,
-      chromeProfile: opts.chromeProfile || config.chromeProfile,
-      firefoxProfile: opts.firefoxProfile || config.firefoxProfile,
-      allowChrome: config.allowChrome ?? true,
-      allowFirefox: config.allowFirefox ?? true,
-    });
+    const { cookies, warnings } = await resolveCliCredentials();
 
     for (const warning of warnings) {
       console.error(`⚠️ ${warning}`);
@@ -918,12 +883,7 @@ program
   .command('check')
   .description('Check credential availability')
   .action(async () => {
-    const opts = program.opts();
-    const { cookies, warnings } = await resolveCredentials({
-      authToken: opts.authToken,
-      ct0: opts.ct0,
-      chromeProfile: opts.chromeProfile,
-    });
+    const { cookies, warnings } = await resolveCliCredentials();
 
     console.log('🔍 Credential Check');
     console.log('─'.repeat(40));
