@@ -40,11 +40,13 @@ type GraphqlTweetResult = {
     favorite_count?: number;
     conversation_id_str?: string;
     in_reply_to_status_id_str?: string | null;
+    lang?: string;
   };
   details?: { full_text?: string; created_at_ms?: number };
   counts?: { reply_count?: number; retweet_count?: number; favorite_count?: number };
   note_tweet?: { note_tweet_results?: { result?: { text?: string } } };
   reply_to_results?: { rest_id?: string };
+  grok_translated_post_with_availability?: { data?: { translation?: string } };
   core?: { user_results?: { result?: GraphqlUser } };
 };
 
@@ -79,6 +81,17 @@ type TimelineSource = {
   selectTimeline: (data: TimelineResponse['data']) => Timeline | undefined;
 };
 
+const GROK_TRANSLATION_URL = 'https://x.com/i/api/2/grok/translation.json';
+const TRANSLATION_ATTEMPTS = 2;
+const TRANSLATION_CONCURRENCY = 4;
+const UNTRANSLATED_LANGUAGES = new Set(['en', 'sv']);
+// X tags posts without real text (only links, media, emoji...) with these or ISO 639 private-use codes
+const NON_LANGUAGE_CODE = /^(und|zxx|art|q[a-t][a-z])$/;
+
+export function needsTranslation({ lang, originalText }: Pick<TweetData, 'lang' | 'originalText'>): boolean {
+  return originalText === undefined && !!lang && !UNTRANSLATED_LANGUAGES.has(lang) && !NON_LANGUAGE_CODE.test(lang);
+}
+
 const MAX_PAGE_SIZE = 100;
 const REQUEST_TIMEOUT_MS = 15_000;
 
@@ -110,6 +123,9 @@ export interface TweetData {
   likeCount?: number;
   conversationId?: string;
   inReplyToStatusId?: string;
+  lang?: string;
+  /** Set when `text` is an English translation */
+  originalText?: string;
 }
 
 export interface GetTweetResult {
@@ -248,9 +264,16 @@ export class TwitterClient {
     if (!result || !username || !(result.legacy || result.details)) return undefined;
 
     const { legacy, details, counts } = result;
+    const lang = legacy?.lang;
+    const text = result.note_tweet?.note_tweet_results?.result?.text ?? details?.full_text ?? legacy?.full_text ?? '';
+    const translation = needsTranslation({ lang })
+      ? result.grok_translated_post_with_availability?.data?.translation
+      : undefined;
     return {
       id: result.rest_id || '',
-      text: result.note_tweet?.note_tweet_results?.result?.text ?? details?.full_text ?? legacy?.full_text ?? '',
+      text: translation || text,
+      ...(translation ? { originalText: text } : {}),
+      lang,
       createdAt: details?.created_at_ms ? toTwitterDate(details.created_at_ms) : legacy?.created_at,
       replyCount: counts?.reply_count ?? legacy?.reply_count,
       retweetCount: counts?.retweet_count ?? legacy?.retweet_count,
@@ -296,7 +319,47 @@ export class TwitterClient {
     return { queryId: match[1], variables: JSON.parse(JSON.parse(`"${match[2]}"`)) };
   }
 
+  /** Translates posts that X did not already send a translation for; failures keep the original text */
+  private async translateRemaining(tweets: TweetData[]): Promise<void> {
+    for (let attempt = 0; attempt < TRANSLATION_ATTEMPTS; attempt++) {
+      const pending = tweets.filter(needsTranslation);
+      if (pending.length === 0) return;
+      if (attempt > 0) await sleep(this.pageDelayMs);
+      for (let i = 0; i < pending.length; i += TRANSLATION_CONCURRENCY) {
+        const batch = pending.slice(i, i + TRANSLATION_CONCURRENCY);
+        const statuses = await Promise.all(batch.map((tweet) => this.translate(tweet)));
+        if (statuses.includes(429)) return;
+      }
+    }
+  }
+
+  private async translate(tweet: TweetData): Promise<number | undefined> {
+    try {
+      const response = await fetch(GROK_TRANSLATION_URL, {
+        method: 'POST',
+        headers: this.getHeaders(),
+        body: JSON.stringify({ content_type: 'POST', id: tweet.id, dst_lang: 'en' }),
+        signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
+      });
+      if (!response.ok) return response.status;
+      const { result } = (await response.json()) as { result?: { text?: string } };
+      if (result?.text) {
+        tweet.originalText = tweet.text;
+        tweet.text = result.text;
+      }
+      return response.status;
+    } catch {
+      return undefined;
+    }
+  }
+
   private async fetchTimeline(source: TimelineSource, limit: number): Promise<SearchResult> {
+    const result = await this.fetchTimelinePages(source, limit);
+    await this.translateRemaining(result.tweets ?? []);
+    return result;
+  }
+
+  private async fetchTimelinePages(source: TimelineSource, limit: number): Promise<SearchResult> {
     const tweets = new Map<string, TweetData>();
     try {
       const { queryId, variables } = await this.discoverPageQuery(source.pageUrl, source.operation);

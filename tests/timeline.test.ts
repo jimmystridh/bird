@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { TwitterClient } from '../src/lib/twitter-client.js';
+import { needsTranslation, TwitterClient } from '../src/lib/twitter-client.js';
 
 const QUERY_ID = 'abcdefghijklmnopqrst_-';
 const cookies = { authToken: 'test_auth', ct0: 'test_ct0', source: 'test' };
@@ -118,6 +118,69 @@ describe('getBookmarks', () => {
   it('reports when the query is missing from the page', async () => {
     const { client } = clientWithResponses(html('<html></html>'));
     expect((await client.getBookmarks()).error).toContain('Could not find the BookmarkTimeline query');
+  });
+});
+
+describe('translation', () => {
+  const page = html(pageHtml('BookmarkTimeline', {}));
+  const inline = { grok_translated_post_with_availability: { data: { translation: 'translated' } } };
+
+  it('uses the translation X includes and keeps the original', async () => {
+    const { client, mockFetch } = clientWithResponses(
+      page,
+      json(bookmarksPage(tweetEntry('1', { legacy: { lang: 'ja' }, ...inline }))),
+    );
+    expect((await client.getBookmarks()).tweets?.[0]).toMatchObject({
+      text: 'translated',
+      originalText: 'text 1',
+      lang: 'ja',
+    });
+    expect(mockFetch).toHaveBeenCalledTimes(2);
+  });
+
+  it.each(['en', 'sv', 'zxx', 'qme', 'und'])('leaves %s posts untouched', async (lang) => {
+    const { client, mockFetch } = clientWithResponses(
+      page,
+      json(bookmarksPage(tweetEntry('1', { legacy: { lang }, ...inline }))),
+    );
+    const tweet = (await client.getBookmarks()).tweets?.[0];
+    expect(tweet?.text).toBe('text 1');
+    expect(tweet?.originalText).toBeUndefined();
+    expect(mockFetch).toHaveBeenCalledTimes(2);
+  });
+
+  it('requests a translation when X does not include one', async () => {
+    const { client, mockFetch } = clientWithResponses(
+      page,
+      json(bookmarksPage(tweetEntry('1', { legacy: { lang: 'no' } }))),
+      json({ result: { text: 'yep' } }),
+    );
+    expect((await client.getBookmarks()).tweets?.[0]).toMatchObject({ text: 'yep', originalText: 'text 1' });
+    expect(JSON.parse(mockFetch.mock.calls[2][1].body)).toMatchObject({ id: '1', dst_lang: 'en' });
+  });
+
+  const foreignPost = json(bookmarksPage(tweetEntry('1', { legacy: { lang: 'da' } })));
+
+  it('retries a failed translation once', async () => {
+    const { client } = clientWithResponses(
+      page,
+      foreignPost,
+      failure(500, ''),
+      json({ result: { text: 'translated' } }),
+    );
+    expect((await client.getBookmarks()).tweets?.[0].text).toBe('translated');
+  });
+
+  it.each([
+    ['repeated failures', [500, 500], 4],
+    ['a rate limit without retrying', [429], 3],
+  ])('keeps the original text after %s', async (_name, statuses, expectedCalls) => {
+    const { client, mockFetch } = clientWithResponses(page, foreignPost, ...statuses.map((s) => failure(s, '')));
+    const result = await client.getBookmarks();
+    expect(result.success).toBe(true);
+    expect(result.tweets?.[0].text).toBe('text 1');
+    expect(result.tweets?.every(needsTranslation)).toBe(true);
+    expect(mockFetch).toHaveBeenCalledTimes(expectedCalls);
   });
 });
 

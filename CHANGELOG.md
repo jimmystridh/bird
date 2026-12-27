@@ -4,6 +4,7 @@
 
 ### Added
 - `bookmarks` command with `-n`, `--all` and `--json`.
+- `bookmarks`, `search` and `mentions` return X's English translation of posts that are not in English or Swedish.
 
 ### Fixed
 - An unreadable Firefox profile folder no longer crashes every command; Chrome is tried next.

@@ -18,7 +18,7 @@ import kleur from 'kleur';
 import { resolveCredentials } from './lib/cookies.js';
 import { extractTweetId } from './lib/extract-tweet-id.js';
 import { SweetisticsClient } from './lib/sweetistics-client.js';
-import { type TweetData, TwitterClient } from './lib/twitter-client.js';
+import { needsTranslation, type TweetData, TwitterClient } from './lib/twitter-client.js';
 
 const program = new Command();
 
@@ -203,6 +203,9 @@ function printTweets(
   for (const tweet of tweets) {
     console.log(`\n@${tweet.author.username} (${tweet.author.name}):`);
     console.log(tweet.text);
+    if (tweet.originalText !== undefined) {
+      console.log(`🌐 Translated from ${tweet.lang}`);
+    }
     if (tweet.createdAt) {
       console.log(`📅 ${tweet.createdAt}`);
     }
@@ -822,6 +825,12 @@ program
       process.exit(1);
     }
     printTweets(result.tweets, { json: cmdOpts.json, emptyMessage: 'No bookmarks found.' });
+    const untranslated = result.tweets.filter(needsTranslation).length;
+    if (untranslated > 0) {
+      console.error(
+        `⚠️ ${untranslated} bookmarks could not be translated and are in their original language; X limits translations, so try again in 15 minutes`,
+      );
+    }
     if (result.warning) {
       console.error(`⚠️ Stopped early after ${result.tweets.length} bookmarks: ${result.warning}`);
       process.exitCode = 1;

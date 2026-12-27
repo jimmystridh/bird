@@ -141,6 +141,8 @@ bird bookmarks -n 50
 bird bookmarks --all --json > bookmarks.json
 ```
 
+Posts in languages other than English and Swedish are translated to English by X (also in `search` and `mentions`). In JSON output, `text` holds the translation, `originalText` the original and `lang` the source language.
+
 Uses your browser cookies; not available via Sweetistics. If X stops responding partway (for example a rate limit), the bookmarks fetched so far are still printed and the command exits with status 1.
 
 ### Check credentials
