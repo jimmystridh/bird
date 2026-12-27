@@ -1,44 +1,32 @@
 #!/usr/bin/env tsx
 /**
- * Fetches current Twitter/X GraphQL query IDs from public client bundles and
+ * Fetches current Twitter/X GraphQL query IDs from the X Pro client bundles and
  * updates src/lib/query-ids.json. Inspired by Sweetistics' extractor.
+ *
+ * x.com itself now ships a Relay client whose query IDs return a different
+ * response shape. X Pro still uses the operations bird is built on, but only
+ * serves its bundles to logged-in users, so this needs your x.com cookies.
  */
 
 import fs from 'node:fs/promises';
 import path from 'node:path';
+import { resolveCredentials } from '../src/lib/cookies.js';
 
 const TARGET_OPERATIONS = [
   'CreateTweet',
   'CreateRetweet',
   'FavoriteTweet',
   'TweetDetail',
-  'SearchTimeline',
 ] as const;
 
 type OperationName = (typeof TARGET_OPERATIONS)[number];
 
-const DISCOVERY_PAGES = [
-  'https://x.com/?lang=en',
-  'https://x.com/explore',
-  'https://x.com/notifications',
-  'https://x.com/settings/profile',
-];
+const DISCOVERY_PAGE = 'https://pro.x.com/';
 
-const BUNDLE_URL_REGEX =
-  /https:\/\/abs\.twimg\.com\/responsive-web\/client-web(?:-legacy)?\/[A-Za-z0-9.-]+\.js/g;
+const BUNDLE_URL_REGEX = /https:\/\/abs\.twimg\.com\/gryphon-client\/client-web\/[A-Za-z0-9./-]+\.js/g;
 
-const OPERATION_PATTERNS = [
-  {
-    regex: /operationName\s*[:=]\s*["']([^"']+)["'](.{0,4000}?)queryId\s*[:=]\s*["']([^"']+)["']/gs,
-    operationGroup: 1,
-    queryIdGroup: 3,
-  },
-  {
-    regex: /queryId\s*[:=]\s*["']([^"']+)["'](.{0,4000}?)operationName\s*[:=]\s*["']([^"']+)["']/gs,
-    operationGroup: 3,
-    queryIdGroup: 1,
-  },
-] as const;
+// Must match adjacent fields only: a looser gap pairs a name with the next operation's ID.
+const OPERATION_REGEX = /queryId:\s*["']([\w-]+)["'],\s*operationName:\s*["'](\w+)["']/g;
 
 const QUERY_IDS_PATH = path.resolve(process.cwd(), 'src/lib/query-ids.json');
 const HEADERS = {
@@ -72,8 +60,8 @@ async function readExistingIds(): Promise<Record<OperationName, string>> {
   }
 }
 
-async function fetchText(url: string): Promise<string> {
-  const response = await fetch(url, { headers: HEADERS });
+async function fetchText(url: string, extraHeaders: Record<string, string> = {}): Promise<string> {
+  const response = await fetch(url, { headers: { ...HEADERS, ...extraHeaders } });
   if (!response.ok) {
     const body = await response.text().catch(() => '');
     throw new Error(`HTTP ${response.status} for ${url}: ${body.slice(0, 120)}`);
@@ -82,23 +70,17 @@ async function fetchText(url: string): Promise<string> {
 }
 
 async function discoverBundles(): Promise<string[]> {
-  const bundles = new Set<string>();
-  for (const page of DISCOVERY_PAGES) {
-    try {
-      const html = await fetchText(page);
-      for (const match of html.matchAll(BUNDLE_URL_REGEX)) {
-        bundles.add(match[0]);
-      }
-    } catch (error) {
-      console.warn(`[warn] Could not fetch ${page}:`, error instanceof Error ? error.message : error);
-    }
+  const { cookies, warnings } = await resolveCredentials({});
+  if (!cookies.authToken || !cookies.ct0) {
+    throw new Error(`x.com cookies are required to load X Pro.\n${warnings.join('\n')}`);
   }
 
-  const discovered = Array.from(bundles);
-  if (discovered.length === 0) {
-    throw new Error('No client bundles discovered; x.com layout may have changed.');
+  const html = await fetchText(DISCOVERY_PAGE, { cookie: `auth_token=${cookies.authToken}; ct0=${cookies.ct0}` });
+  const bundles = [...new Set(html.match(BUNDLE_URL_REGEX) ?? [])];
+  if (bundles.length === 0) {
+    throw new Error('No X Pro bundles discovered; you may be logged out, or the page layout may have changed.');
   }
-  return discovered;
+  return bundles;
 }
 
 function extractOperations(
@@ -107,22 +89,10 @@ function extractOperations(
   targets: Set<OperationName>,
   discovered: Map<OperationName, DiscoveredOperation>,
 ): void {
-  for (const pattern of OPERATION_PATTERNS) {
-    pattern.regex.lastIndex = 0; // reset stateful regex
-    let match: RegExpExecArray | null;
-    while ((match = pattern.regex.exec(bundleContents)) !== null) {
-      const operationName = match[pattern.operationGroup];
-      const queryId = match[pattern.queryIdGroup];
-      if (!operationName || !queryId) continue;
-
-      if (!targets.has(operationName as OperationName)) continue;
-      if (!/^[a-zA-Z0-9_-]+$/.test(queryId)) continue;
-      const op = operationName as OperationName;
-      if (discovered.has(op)) continue;
+  for (const [, queryId, operationName] of bundleContents.matchAll(OPERATION_REGEX)) {
+    const op = operationName as OperationName;
+    if (targets.has(op) && !discovered.has(op)) {
       discovered.set(op, { queryId, bundle: bundleLabel });
-      if (discovered.size === targets.size) {
-        return;
-      }
     }
   }
 }
