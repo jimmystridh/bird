@@ -65,6 +65,7 @@ type Timeline = { instructions?: TimelineInstruction[] };
 
 type TimelineResponse = {
   data?: {
+    bookmark_timeline_v2?: { timeline?: Timeline };
     search_by_raw_query?: { search_timeline?: { timeline?: Timeline } };
   };
   errors?: Array<{ message: string }>;
@@ -653,6 +654,20 @@ export class TwitterClient {
         pageUrl: `https://x.com/search?${params}`,
         operation: 'SearchByRawQuery',
         selectTimeline: (data) => data?.search_by_raw_query?.search_timeline?.timeline,
+      },
+      count,
+    );
+  }
+
+  /**
+   * Fetch the logged-in account's bookmarks, newest bookmark first
+   */
+  async getBookmarks(count = 20): Promise<SearchResult> {
+    return this.fetchTimeline(
+      {
+        pageUrl: 'https://x.com/i/history',
+        operation: 'BookmarkTimeline',
+        selectTimeline: (data) => data?.bookmark_timeline_v2?.timeline,
       },
       count,
     );

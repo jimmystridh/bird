@@ -789,6 +789,45 @@ program
     }
   });
 
+// Bookmarks command - list the logged-in account's bookmarks
+program
+  .command('bookmarks')
+  .description('List your bookmarks (requires cookies; not available via Sweetistics)')
+  .option('-n, --count <number>', 'Number of bookmarks to fetch', '20')
+  .option('--all', 'Fetch every bookmark')
+  .option('--json', 'Output as JSON')
+  .action(async (cmdOpts: { count: string; all?: boolean; json?: boolean }) => {
+    const limit = cmdOpts.all ? Number.POSITIVE_INFINITY : Number(cmdOpts.count);
+    if (!cmdOpts.all && !(Number.isInteger(limit) && limit > 0)) {
+      console.error('❌ --count must be a positive whole number');
+      process.exit(1);
+    }
+    if (resolveEngineMode(program.opts().engine) === 'sweetistics') {
+      console.error('❌ Bookmarks are not available via Sweetistics; use --engine graphql.');
+      process.exit(1);
+    }
+
+    const { cookies, warnings } = await resolveCliCredentials();
+    for (const warning of warnings) {
+      console.error(`⚠️ ${warning}`);
+    }
+    if (!cookies.authToken || !cookies.ct0) {
+      console.error('❌ Missing required credentials');
+      process.exit(1);
+    }
+
+    const result = await new TwitterClient({ cookies }).getBookmarks(limit);
+    if (!result.success || !result.tweets) {
+      console.error(`❌ Failed to fetch bookmarks: ${result.error}`);
+      process.exit(1);
+    }
+    printTweets(result.tweets, { json: cmdOpts.json, emptyMessage: 'No bookmarks found.' });
+    if (result.warning) {
+      console.error(`⚠️ Stopped early after ${result.tweets.length} bookmarks: ${result.warning}`);
+      process.exitCode = 1;
+    }
+  });
+
 // Whoami command - show the logged-in account
 program
   .command('whoami')

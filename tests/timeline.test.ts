@@ -22,6 +22,10 @@ const tweetEntry = (id: string, extra: Record<string, unknown> = {}) => ({
     },
   },
 });
+const bottomCursor = (value: string) => ({ content: { cursor_type: 'Bottom', value } });
+const bookmarksPage = (...entries: unknown[]) => ({
+  data: { bookmark_timeline_v2: { timeline: { instructions: [{ entries }] } } },
+});
 
 const html = (body: string) => ({ ok: true, status: 200, text: async () => body });
 const json = (body: unknown) => ({ ok: true, status: 200, json: async () => body });
@@ -37,6 +41,85 @@ function clientWithResponses(...responses: unknown[]) {
 }
 
 afterEach(() => vi.unstubAllGlobals());
+
+describe('getBookmarks', () => {
+  const page = html(pageHtml('BookmarkTimeline', { flag: true, count: 20, cursor: null }));
+
+  it('uses the query discovered on the page and maps tweets', async () => {
+    const { client, mockFetch, requestVariables } = clientWithResponses(page, json(bookmarksPage(tweetEntry('1'))));
+    const result = await client.getBookmarks(5);
+
+    expect(mockFetch.mock.calls[1][0]).toContain(`/${QUERY_ID}/BookmarkTimeline?`);
+    expect(requestVariables(1)).toEqual({ flag: true, count: 5, cursor: null });
+    expect(result.tweets).toEqual([
+      expect.objectContaining({
+        id: '1',
+        text: 'text 1',
+        author: { username: 'user1', name: 'User 1' },
+        createdAt: 'Mon Dec 21 20:31:59 +0000 2026',
+        likeCount: 3,
+      }),
+    ]);
+  });
+
+  it('follows cursors until an empty page', async () => {
+    const { client, requestVariables } = clientWithResponses(
+      page,
+      json(bookmarksPage(tweetEntry('1'), bottomCursor('next'))),
+      json(bookmarksPage(tweetEntry('2'), bottomCursor('last'))),
+      json(bookmarksPage(bottomCursor('last'))),
+    );
+    const result = await client.getBookmarks(Number.POSITIVE_INFINITY);
+
+    expect(result.tweets?.map((t) => t.id)).toEqual(['1', '2']);
+    expect(result.warning).toBeUndefined();
+    expect(requestVariables(1).count).toBe(100);
+    expect(requestVariables(2).cursor).toBe('next');
+  });
+
+  it('stops at the requested count', async () => {
+    const { client, mockFetch } = clientWithResponses(
+      page,
+      json(bookmarksPage(tweetEntry('1'), tweetEntry('2'), tweetEntry('3'), bottomCursor('next'))),
+    );
+    expect((await client.getBookmarks(2)).tweets).toHaveLength(2);
+    expect(mockFetch).toHaveBeenCalledTimes(2);
+  });
+
+  it('keeps fetched tweets and warns when a later page fails', async () => {
+    const { client } = clientWithResponses(
+      page,
+      json(bookmarksPage(tweetEntry('1'), bottomCursor('next'))),
+      failure(429, 'Too many requests'),
+    );
+    const result = await client.getBookmarks(50);
+
+    expect(result.success).toBe(true);
+    expect(result.tweets).toHaveLength(1);
+    expect(result.warning).toContain('HTTP 429');
+  });
+
+  it('reads long posts and visibility-wrapped tweets', async () => {
+    const long = tweetEntry('1', { note_tweet: { note_tweet_results: { result: { text: 'the full long text' } } } });
+    const inner = tweetEntry('2').content.itemContent.tweet_results.result;
+    const wrapped = { content: { itemContent: { tweet_results: { result: { tweet: inner } } } } };
+    const { client } = clientWithResponses(page, json(bookmarksPage(long, wrapped)));
+
+    expect((await client.getBookmarks()).tweets?.map((t) => t.text)).toEqual(['the full long text', 'text 2']);
+  });
+
+  it('explains an expired session', async () => {
+    const { client } = clientWithResponses(html('<script src="/entry-client-logged-out-1.js">'));
+    const result = await client.getBookmarks();
+    expect(result.success).toBe(false);
+    expect(result.error).toContain('Not logged in');
+  });
+
+  it('reports when the query is missing from the page', async () => {
+    const { client } = clientWithResponses(html('<html></html>'));
+    expect((await client.getBookmarks()).error).toContain('Could not find the BookmarkTimeline query');
+  });
+});
 
 describe('search', () => {
   it('encodes the query in the page URL and maps results', async () => {
