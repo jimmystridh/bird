@@ -2,6 +2,18 @@
 
 ## Unreleased
 
+### Added
+- `bookmarks` command with `-n`, `--all` and `--json`.
+
+### Fixed
+- An unreadable Firefox profile folder no longer crashes every command; Chrome is tried next.
+- All commands now honor `allowChrome`/`allowFirefox` and the configured browser profiles.
+- `search` and `mentions` work with X's new web client.
+- `replies` and `thread` include replies nested in conversation modules.
+- `whoami` works with X's new web client.
+- `read`, `replies` and `thread` show the full text of long posts.
+- `graphql:update` finds query IDs again, using X Pro's bundles, and no longer pairs operations with the wrong IDs.
+
 ## 0.1.0 — 2025-12-05
 
 ### Added

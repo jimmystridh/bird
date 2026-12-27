@@ -22,6 +22,7 @@ pnpm run binary  # Creates the 'bird' executable
 - `bird thread <tweet-id-or-url> [--json]` — show the full conversation thread.
 - `bird search "<query>" [-n count] [--json]` — search for tweets matching a query.
 - `bird mentions [-n count] [--json]` — find tweets mentioning @clawdbot.
+- `bird bookmarks [-n count | --all] [--json]` — list your bookmarks.
 - `bird whoami` — print which Twitter account your cookies belong to.
 - `bird check` — show which credentials are available and where they were sourced from.
 
@@ -133,6 +134,15 @@ bird mentions -n 10
 bird mentions --json
 ```
 
+### List bookmarks
+
+```bash
+bird bookmarks -n 50
+bird bookmarks --all --json > bookmarks.json
+```
+
+Uses your browser cookies; not available via Sweetistics. If X stops responding partway (for example a rate limit), the bookmarks fetched so far are still printed and the command exits with status 1.
+
 ### Check credentials
 
 ```bash
@@ -217,4 +227,4 @@ pnpm run lint:fix
 
 - Chrome cookie extraction requires macOS (uses `sqlite3` and `security` CLI tools).
 - The keychain access may block when running over SSH; use environment variables instead.
-- Twitter/X rotates GraphQL query IDs; refresh them with `pnpm run graphql:update` (writes `src/lib/query-ids.json`).
+- Twitter/X rotates GraphQL query IDs. `search`, `mentions` and `bookmarks` look theirs up on every run; refresh the rest with `pnpm run graphql:update` (writes `src/lib/query-ids.json`). It reads X Pro's bundles, so you must be logged in to x.com.
