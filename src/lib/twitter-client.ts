@@ -11,11 +11,10 @@ const TWITTER_API_BASE = 'https://x.com/i/api/graphql';
 // scripts/update-query-ids.ts. The fallback values keep the client usable if
 // the file is missing or incomplete.
 const FALLBACK_QUERY_IDS = {
-  CreateTweet: 'TAJw1rBsjAtdNgTdlo2oeg',
-  CreateRetweet: 'ojPdsZsimiJrUGLR1sjUtA',
+  CreateTweet: 'l4hk8uVGvR-a8kzQ4nOhPA',
+  CreateRetweet: 'mbRO74GrOvSfRcJnlMapnQ',
   FavoriteTweet: 'lI07N6Otwv1PhnEgXILM7A',
-  TweetDetail: 'nBS-WpgA6ZG0CyNHD517JQ',
-  SearchTimeline: 'Tp1sewRU1AsZpBWhqCZicQ',
+  TweetDetail: 'lAupyVZsL-_LtGuRfwzAaQ',
 } as const;
 
 type OperationName = keyof typeof FALLBACK_QUERY_IDS;
@@ -25,8 +24,14 @@ const QUERY_IDS: Record<OperationName, string> = {
   ...(queryIds as Partial<Record<OperationName, string>>),
 };
 
+type GraphqlUser = {
+  core?: { screen_name?: string; name?: string };
+  legacy?: { screen_name?: string; name?: string };
+};
+
 type GraphqlTweetResult = {
   rest_id?: string;
+  tweet?: GraphqlTweetResult;
   legacy?: {
     full_text?: string;
     created_at?: string;
@@ -36,17 +41,54 @@ type GraphqlTweetResult = {
     conversation_id_str?: string;
     in_reply_to_status_id_str?: string | null;
   };
-  core?: {
-    user_results?: {
-      result?: {
-        legacy?: {
-          screen_name?: string;
-          name?: string;
-        };
-      };
-    };
-  };
+  details?: { full_text?: string; created_at_ms?: number };
+  counts?: { reply_count?: number; retweet_count?: number; favorite_count?: number };
+  note_tweet?: { note_tweet_results?: { result?: { text?: string } } };
+  reply_to_results?: { rest_id?: string };
+  core?: { user_results?: { result?: GraphqlUser } };
 };
+
+type TimelineItemContent = { tweet_results?: { result?: GraphqlTweetResult } };
+
+type TimelineInstruction = {
+  entries?: Array<{
+    content?: {
+      itemContent?: TimelineItemContent;
+      items?: Array<{ item?: { itemContent?: TimelineItemContent } }>;
+      cursor_type?: string;
+      value?: string;
+    };
+  }>;
+};
+
+type Timeline = { instructions?: TimelineInstruction[] };
+
+type TimelineResponse = {
+  data?: {
+    search_by_raw_query?: { search_timeline?: { timeline?: Timeline } };
+  };
+  errors?: Array<{ message: string }>;
+};
+
+type PageQuery = { queryId: string; variables: Record<string, unknown> };
+
+type TimelineSource = {
+  pageUrl: string;
+  operation: string;
+  selectTimeline: (data: TimelineResponse['data']) => Timeline | undefined;
+};
+
+const MAX_PAGE_SIZE = 100;
+const REQUEST_TIMEOUT_MS = 15_000;
+
+const errorMessage = (error: unknown) => (error instanceof Error ? error.message : String(error));
+
+const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+
+function toTwitterDate(epochMs: number): string {
+  const [weekday, day, month, year, time] = new Date(epochMs).toUTCString().replace(',', '').split(' ');
+  return `${weekday} ${month} ${day} ${time} +0000 ${year}`;
+}
 
 export interface TweetResult {
   success: boolean;
@@ -78,6 +120,8 @@ export interface GetTweetResult {
 export interface SearchResult {
   success: boolean;
   tweets?: TweetData[];
+  /** Set when pagination stopped early and `tweets` is only part of the result */
+  warning?: string;
   error?: string;
 }
 
@@ -94,6 +138,7 @@ export interface CurrentUserResult {
 export interface TwitterClientOptions {
   cookies: TwitterCookies;
   userAgent?: string;
+  pageDelayMs?: number;
 }
 
 interface CreateTweetResponse {
@@ -116,6 +161,7 @@ export class TwitterClient {
   private authToken: string;
   private ct0: string;
   private userAgent: string;
+  private pageDelayMs: number;
 
   constructor(options: TwitterClientOptions) {
     if (!options.cookies.authToken || !options.cookies.ct0) {
@@ -123,6 +169,7 @@ export class TwitterClient {
     }
     this.authToken = options.cookies.authToken;
     this.ct0 = options.cookies.ct0;
+    this.pageDelayMs = options.pageDelayMs ?? 500;
     this.userAgent =
       options.userAgent ||
       'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36';
@@ -193,48 +240,101 @@ export class TwitterClient {
     };
   }
 
-  private mapTweetResult(result: GraphqlTweetResult | undefined): TweetData | undefined {
-    if (!result?.legacy || !result.core?.user_results?.result?.legacy?.screen_name) return undefined;
+  private mapTweetResult(wrapped: GraphqlTweetResult | undefined): TweetData | undefined {
+    const result = wrapped?.tweet ?? wrapped;
+    const user = result?.core?.user_results?.result;
+    const username = user?.core?.screen_name ?? user?.legacy?.screen_name;
+    if (!result || !username || !(result.legacy || result.details)) return undefined;
+
+    const { legacy, details, counts } = result;
     return {
       id: result.rest_id || '',
-      text: result.legacy.full_text || '',
-      createdAt: result.legacy.created_at,
-      replyCount: result.legacy.reply_count,
-      retweetCount: result.legacy.retweet_count,
-      likeCount: result.legacy.favorite_count,
-      conversationId: result.legacy.conversation_id_str,
-      inReplyToStatusId: result.legacy.in_reply_to_status_id_str ?? undefined,
-      author: {
-        username: result.core.user_results.result.legacy.screen_name,
-        name: result.core.user_results.result.legacy.name || result.core.user_results.result.legacy.screen_name,
-      },
+      text: result.note_tweet?.note_tweet_results?.result?.text ?? details?.full_text ?? legacy?.full_text ?? '',
+      createdAt: details?.created_at_ms ? toTwitterDate(details.created_at_ms) : legacy?.created_at,
+      replyCount: counts?.reply_count ?? legacy?.reply_count,
+      retweetCount: counts?.retweet_count ?? legacy?.retweet_count,
+      likeCount: counts?.favorite_count ?? legacy?.favorite_count,
+      conversationId: legacy?.conversation_id_str,
+      inReplyToStatusId: result.reply_to_results?.rest_id ?? legacy?.in_reply_to_status_id_str ?? undefined,
+      author: { username, name: user?.core?.name || user?.legacy?.name || username },
     };
   }
 
-  private parseTweetsFromInstructions(
-    instructions:
-      | Array<{
-          entries?: Array<{
-            content?: {
-              itemContent?: {
-                tweet_results?: {
-                  result?: GraphqlTweetResult;
-                };
-              };
-            };
-          }>;
-        }>
-      | undefined,
-  ): TweetData[] {
-    const tweets: TweetData[] = [];
-    for (const instruction of instructions ?? []) {
-      for (const entry of instruction.entries ?? []) {
-        const result = entry.content?.itemContent?.tweet_results?.result;
-        const mapped = this.mapTweetResult(result);
-        if (mapped) tweets.push(mapped);
+  private parseTweetsFromInstructions(instructions: TimelineInstruction[] | undefined): TweetData[] {
+    const tweets = new Map<string, TweetData>();
+    for (const entry of (instructions ?? []).flatMap((instruction) => instruction.entries ?? [])) {
+      const contents = [entry.content?.itemContent, ...(entry.content?.items ?? []).map((i) => i.item?.itemContent)];
+      for (const content of contents) {
+        const mapped = this.mapTweetResult(content?.tweet_results?.result);
+        if (mapped && !tweets.has(mapped.id)) tweets.set(mapped.id, mapped);
       }
     }
-    return tweets;
+    return [...tweets.values()];
+  }
+
+  /**
+   * X embeds the query ID and variables of a page's timeline in its HTML.
+   * Reading them there keeps us working when X rotates query IDs.
+   */
+  private async discoverPageQuery(pageUrl: string, operation: string): Promise<PageQuery> {
+    const response = await fetch(pageUrl, {
+      headers: { cookie: `auth_token=${this.authToken}; ct0=${this.ct0}`, 'user-agent': this.userAgent },
+      signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
+    });
+    if (!response.ok) throw new Error(`HTTP ${response.status} loading ${pageUrl}`);
+
+    const html = await response.text();
+    const match = html.match(new RegExp(`key:"([\\w-]{22})(\\{(?:[^"\\\\]|\\\\.)*\\})",name:"${operation}"`));
+    if (!match) {
+      throw new Error(
+        html.includes('entry-client-logged-out')
+          ? 'Not logged in to x.com; the session cookies may have expired'
+          : `Could not find the ${operation} query on ${pageUrl}; X may have changed its web client`,
+      );
+    }
+    return { queryId: match[1], variables: JSON.parse(JSON.parse(`"${match[2]}"`)) };
+  }
+
+  private async fetchTimeline(source: TimelineSource, limit: number): Promise<SearchResult> {
+    const tweets = new Map<string, TweetData>();
+    try {
+      const { queryId, variables } = await this.discoverPageQuery(source.pageUrl, source.operation);
+      let cursor: string | null = null;
+
+      while (tweets.size < limit) {
+        const count = Math.min(MAX_PAGE_SIZE, limit - tweets.size);
+        const params = new URLSearchParams({ variables: JSON.stringify({ ...variables, count, cursor }) });
+        const response = await fetch(`${TWITTER_API_BASE}/${queryId}/${source.operation}?${params}`, {
+          headers: this.getHeaders(),
+          signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
+        });
+        if (!response.ok) {
+          throw new Error(`HTTP ${response.status}: ${(await response.text()).slice(0, 200)}`);
+        }
+
+        const body = (await response.json()) as TimelineResponse;
+        const timeline = source.selectTimeline(body.data);
+        if (!timeline) {
+          throw new Error(
+            body.errors?.map((e) => e.message).join(', ') || `No timeline in ${source.operation} response`,
+          );
+        }
+
+        const pageTweets = this.parseTweetsFromInstructions(timeline.instructions);
+        for (const tweet of pageTweets) tweets.set(tweet.id, tweet);
+
+        const nextCursor = timeline.instructions
+          ?.flatMap((instruction) => instruction.entries ?? [])
+          .find((entry) => entry.content?.cursor_type === 'Bottom')?.content?.value;
+        if (pageTweets.length === 0 || !nextCursor || nextCursor === cursor) break;
+        cursor = nextCursor;
+        if (tweets.size < limit) await sleep(this.pageDelayMs);
+      }
+    } catch (error) {
+      if (tweets.size === 0) return { success: false, error: errorMessage(error) };
+      return { success: true, tweets: [...tweets.values()], warning: errorMessage(error) };
+    }
+    return { success: true, tweets: [...tweets.values()].slice(0, limit) };
   }
 
   private async fetchTweetDetail(tweetId: string): Promise<
@@ -547,148 +647,15 @@ export class TwitterClient {
    * Search for tweets matching a query
    */
   async search(query: string, count = 20): Promise<SearchResult> {
-    const variables = {
-      rawQuery: query,
+    const params = new URLSearchParams({ q: query, src: 'typed_query', f: 'live' });
+    return this.fetchTimeline(
+      {
+        pageUrl: `https://x.com/search?${params}`,
+        operation: 'SearchByRawQuery',
+        selectTimeline: (data) => data?.search_by_raw_query?.search_timeline?.timeline,
+      },
       count,
-      querySource: 'typed_query',
-      product: 'Latest',
-    };
-
-    const features = {
-      rweb_tipjar_consumption_enabled: true,
-      responsive_web_graphql_exclude_directive_enabled: true,
-      verified_phone_label_enabled: false,
-      creator_subscriptions_tweet_preview_api_enabled: true,
-      responsive_web_graphql_timeline_navigation_enabled: true,
-      responsive_web_graphql_skip_user_profile_image_extensions_enabled: false,
-      communities_web_enable_tweet_community_results_fetch: true,
-      c9s_tweet_anatomy_moderator_badge_enabled: true,
-      articles_preview_enabled: true,
-      responsive_web_edit_tweet_api_enabled: true,
-      graphql_is_translatable_rweb_tweet_is_translatable_enabled: true,
-      view_counts_everywhere_api_enabled: true,
-      longform_notetweets_consumption_enabled: true,
-      responsive_web_twitter_article_tweet_consumption_enabled: true,
-      tweet_awards_web_tipping_enabled: false,
-      creator_subscriptions_quote_tweet_preview_enabled: false,
-      freedom_of_speech_not_reach_fetch_enabled: true,
-      standardized_nudges_misinfo: true,
-      tweet_with_visibility_results_prefer_gql_limited_actions_policy_enabled: true,
-      rweb_video_timestamps_enabled: true,
-      longform_notetweets_rich_text_read_enabled: true,
-      longform_notetweets_inline_media_enabled: true,
-      responsive_web_enhance_cards_enabled: false,
-    };
-
-    const params = new URLSearchParams({
-      variables: JSON.stringify(variables),
-      features: JSON.stringify(features),
-    });
-
-    const url = `${TWITTER_API_BASE}/${QUERY_IDS.SearchTimeline}/SearchTimeline?${params}`;
-
-    try {
-      const response = await fetch(url, {
-        method: 'GET',
-        headers: this.getHeaders(),
-      });
-
-      if (!response.ok) {
-        const text = await response.text();
-        return {
-          success: false,
-          error: `HTTP ${response.status}: ${text.slice(0, 200)}`,
-        };
-      }
-
-      const data = (await response.json()) as {
-        data?: {
-          search_by_raw_query?: {
-            search_timeline?: {
-              timeline?: {
-                instructions?: Array<{
-                  entries?: Array<{
-                    content?: {
-                      itemContent?: {
-                        tweet_results?: {
-                          result?: {
-                            rest_id?: string;
-                            legacy?: {
-                              full_text?: string;
-                              created_at?: string;
-                              reply_count?: number;
-                              retweet_count?: number;
-                              favorite_count?: number;
-                              in_reply_to_status_id_str?: string;
-                            };
-                            core?: {
-                              user_results?: {
-                                result?: {
-                                  legacy?: {
-                                    screen_name?: string;
-                                    name?: string;
-                                  };
-                                };
-                              };
-                            };
-                          };
-                        };
-                      };
-                    };
-                  }>;
-                }>;
-              };
-            };
-          };
-        };
-        errors?: Array<{ message: string }>;
-      };
-
-      if (data.errors && data.errors.length > 0) {
-        return {
-          success: false,
-          error: data.errors.map((e) => e.message).join(', '),
-        };
-      }
-
-      const tweets: TweetData[] = [];
-      const instructions = data.data?.search_by_raw_query?.search_timeline?.timeline?.instructions || [];
-
-      for (const instruction of instructions) {
-        for (const entry of instruction.entries || []) {
-          const result = entry.content?.itemContent?.tweet_results?.result;
-          if (!result) continue;
-
-          const legacy = result.legacy;
-          const userLegacy = result.core?.user_results?.result?.legacy;
-
-          if (legacy?.full_text && userLegacy?.screen_name) {
-            tweets.push({
-              id: result.rest_id || '',
-              text: legacy.full_text,
-              author: {
-                username: userLegacy.screen_name,
-                name: userLegacy.name || userLegacy.screen_name,
-              },
-              createdAt: legacy.created_at,
-              replyCount: legacy.reply_count,
-              retweetCount: legacy.retweet_count,
-              likeCount: legacy.favorite_count,
-            });
-          }
-        }
-      }
-
-      return {
-        success: true,
-        tweets,
-      };
-    } catch (error) {
-      return {
-        success: false,
-        error: error instanceof Error ? error.message : String(error),
-      };
-    }
+    );
   }
 
   /**
@@ -785,13 +752,11 @@ export class TwitterClient {
         }
 
         const html = await response.text();
-        const usernameMatch = html.match(/"screen_name":"([^"]+)"/);
-        const idMatch = html.match(/"user_id"\s*:\s*"(\d+)"/);
-        const nameMatch = html.match(/"name":"([^"\\]*(?:\\.[^"\\]*)*)"/);
-
-        const username = usernameMatch?.[1];
-        const userId = idMatch?.[1];
-        const name = nameMatch?.[1]?.replace(/\\"/g, '"');
+        const username = html.match(/"(?:viewerScreenName|screen_name)":"([^"]+)"/)?.[1];
+        const userId = html.match(/"(?:viewerId|user_id)"\s*:\s*"(\d+)"/)?.[1];
+        const name = html.match(
+          new RegExp(`\\\\"name\\\\":\\\\"((?:(?!\\\\").)*)\\\\",\\\\"screen_name\\\\":\\\\"${username}\\\\"`),
+        )?.[1];
 
         if (username && userId) {
           return {
